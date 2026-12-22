@@ -17,6 +17,17 @@ import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+
+data class CarState(
+    val lat: Double,
+    val lon: Double,
+    val bearing: Float,
+    val speedKmh: Float,
+    val isPaused: Boolean,
+    val progressPercent: Int,
+    val finished: Boolean = false
+)
 
 class MockLocationService : Service() {
 
@@ -24,6 +35,7 @@ class MockLocationService : Service() {
         const val ACTION_START = "ACTION_START"
         const val ACTION_STOP = "ACTION_STOP"
         private const val CHANNEL_ID = "mock_gps_channel"
+        val carState = MutableStateFlow<CarState?>(null)
     }
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -115,9 +127,16 @@ class MockLocationService : Service() {
         val intervalMs = 500L
         val stepDist = speedMs * (intervalMs / 1000.0)
 
+        var totalDist = 0.0
+        for (i in 0 until lats.size - 1) {
+            totalDist += makeGeoLoc(lats[i], lons[i]).distanceTo(makeGeoLoc(lats[i + 1], lons[i + 1])).toDouble()
+        }
+
         simJob = scope.launch {
+            var traveledDist = 0.0
+
             if (pauses[0] > 0) {
-                holdAtPoint(lats[0], lons[0], pauses[0], intervalMs)
+                holdAtPoint(lats[0], lons[0], pauses[0], intervalMs, 0)
             }
 
             var idx = 0
@@ -132,8 +151,9 @@ class MockLocationService : Service() {
                 if (segDist < 0.1) {
                     idx++
                     distAlongSeg = 0.0
+                    val pct = calcPercent(traveledDist, totalDist)
                     if (pauses[idx] > 0) {
-                        holdAtPoint(lats[idx], lons[idx], pauses[idx], intervalMs)
+                        holdAtPoint(lats[idx], lons[idx], pauses[idx], intervalMs, pct)
                     }
                     continue
                 }
@@ -141,8 +161,10 @@ class MockLocationService : Service() {
                 val fraction = (distAlongSeg / segDist).coerceIn(0.0, 1.0)
                 val curLat = lats[idx] + (lats[idx + 1] - lats[idx]) * fraction
                 val curLon = lons[idx] + (lons[idx + 1] - lons[idx]) * fraction
+                val pct = calcPercent(traveledDist, totalDist)
 
                 pushLocation(curLat, curLon, speedMs.toFloat(), bearing)
+                carState.value = CarState(curLat, curLon, bearing, speedKmh.toFloat(), false, pct, false)
                 delay(intervalMs)
 
                 var remaining = stepDist
@@ -154,13 +176,16 @@ class MockLocationService : Service() {
 
                     if (remaining < distLeft) {
                         distAlongSeg += remaining
+                        traveledDist += remaining
                         remaining = 0.0
                     } else {
                         remaining -= distLeft
+                        traveledDist += distLeft
                         idx++
                         distAlongSeg = 0.0
                         if (pauses[idx] > 0) {
-                            holdAtPoint(lats[idx], lons[idx], pauses[idx], intervalMs)
+                            val pausePct = calcPercent(traveledDist, totalDist)
+                            holdAtPoint(lats[idx], lons[idx], pauses[idx], intervalMs, pausePct)
                             remaining = 0.0
                         }
                     }
@@ -169,15 +194,22 @@ class MockLocationService : Service() {
 
             if (isActive && lats.isNotEmpty()) {
                 pushLocation(lats.last(), lons.last(), 0f, 0f)
+                carState.value = CarState(lats.last(), lons.last(), 0f, 0f, false, 100, true)
             }
         }
     }
 
-    private suspend fun holdAtPoint(lat: Double, lon: Double, seconds: Int, intervalMs: Long) {
+    private fun calcPercent(traveled: Double, total: Double): Int {
+        if (total <= 0.0) return 100
+        return ((traveled / total) * 100.0).toInt().coerceIn(0, 100)
+    }
+
+    private suspend fun holdAtPoint(lat: Double, lon: Double, seconds: Int, intervalMs: Long, pct: Int) {
         val ticks = ((seconds * 1000L) / intervalMs).toInt().coerceAtLeast(1)
         for (t in 0 until ticks) {
             if (!currentCoroutineContext().isActive) return
             pushLocation(lat, lon, 0f, 0f)
+            carState.value = CarState(lat, lon, 0f, 0f, true, pct, false)
             delay(intervalMs)
         }
     }
@@ -207,6 +239,7 @@ class MockLocationService : Service() {
 
     private fun stopMocking() {
         simJob?.cancel()
+        carState.value = null
         try {
             locationManager.removeTestProvider(LocationManager.GPS_PROVIDER)
         } catch (_: Exception) {}
