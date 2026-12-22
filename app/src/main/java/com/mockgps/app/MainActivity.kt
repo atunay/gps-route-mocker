@@ -12,6 +12,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -52,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var speedInput: EditText
     private lateinit var startStopBtn: Button
+    private lateinit var pauseResumeBtn: Button
     private lateinit var menuBtn: Button
 
     private val waypoints = mutableListOf<Waypoint>()
@@ -76,6 +78,7 @@ class MainActivity : AppCompatActivity() {
         statusText = findViewById(R.id.statusText)
         speedInput = findViewById(R.id.speedInput)
         startStopBtn = findViewById(R.id.startStopBtn)
+        pauseResumeBtn = findViewById(R.id.pauseResumeBtn)
         menuBtn = findViewById(R.id.menuBtn)
 
         requestPermissionsIfNeeded()
@@ -83,6 +86,13 @@ class MainActivity : AppCompatActivity() {
         observeCarPosition()
 
         menuBtn.setOnClickListener { showMainMenu() }
+
+        pauseResumeBtn.setOnClickListener {
+            val intent = Intent(this, MockLocationService::class.java).apply {
+                action = MockLocationService.ACTION_TOGGLE_PAUSE
+            }
+            startService(intent)
+        }
 
         startStopBtn.setOnClickListener {
             if (!isSimulating) {
@@ -99,6 +109,7 @@ class MainActivity : AppCompatActivity() {
                 if (state == null) {
                     carMarker?.let { mapView.overlays.remove(it) }
                     carMarker = null
+                    pauseResumeBtn.visibility = View.GONE
                     mapView.invalidate()
                     return@collectLatest
                 }
@@ -117,14 +128,27 @@ class MainActivity : AppCompatActivity() {
 
                 when {
                     state.finished -> {
-                        isSimulating = false
-                        startStopBtn.text = "Старт"
-                        statusText.text = "🏁 Маршрутът завърши (100%)"
+                        pauseResumeBtn.visibility = View.GONE
+                        startStopBtn.text = "Стоп"
+                        statusText.text = if (calculatedRoute.size == 1) {
+                            "📍 Фиксирана локация (активна)"
+                        } else {
+                            "🏁 На финала (задържа позиция)"
+                        }
+                    }
+                    state.isUserPaused -> {
+                        pauseResumeBtn.visibility = View.VISIBLE
+                        pauseResumeBtn.text = "Продължи"
+                        statusText.text = "⏸ Пауза | ${state.progressPercent}%"
                     }
                     state.isPaused -> {
-                        statusText.text = "⏸ Престой | ${state.progressPercent}% от маршрута"
+                        pauseResumeBtn.visibility = View.VISIBLE
+                        pauseResumeBtn.text = "Пауза"
+                        statusText.text = "⏱ Престой на точка | ${state.progressPercent}%"
                     }
                     else -> {
+                        pauseResumeBtn.visibility = View.VISIBLE
+                        pauseResumeBtn.text = "Пауза"
                         statusText.text = "🚗 ${state.progressPercent}% | ${state.speedKmh.toInt()} km/h"
                     }
                 }
@@ -357,8 +381,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSaveRouteDialog() {
-        if (waypoints.size < 2) {
-            Toast.makeText(this, "Добави поне 2 точки, за да запазиш маршрута", Toast.LENGTH_SHORT).show()
+        if (waypoints.isEmpty()) {
+            Toast.makeText(this, "Добави поне 1 точка, за да запазиш", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -462,8 +486,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startSimulation() {
-        if (calculatedRoute.size < 2) {
-            Toast.makeText(this, "Добави поне 2 точки на картата", Toast.LENGTH_SHORT).show()
+        if (calculatedRoute.isEmpty()) {
+            Toast.makeText(this, "Добави поне 1 точка на картата", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -483,7 +507,14 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
         isSimulating = true
         startStopBtn.text = "Стоп"
-        statusText.text = "🚗 0% | ${speedKmh.toInt()} km/h"
+        if (calculatedRoute.size > 1) {
+            pauseResumeBtn.visibility = View.VISIBLE
+            pauseResumeBtn.text = "Пауза"
+            statusText.text = "🚗 0% | ${speedKmh.toInt()} km/h"
+        } else {
+            pauseResumeBtn.visibility = View.GONE
+            statusText.text = "📍 Фиксирана локация (активна)"
+        }
     }
 
     private fun stopSimulation() {
@@ -493,6 +524,7 @@ class MainActivity : AppCompatActivity() {
         startService(intent)
         isSimulating = false
         startStopBtn.text = "Старт"
+        pauseResumeBtn.visibility = View.GONE
         updateStatusText()
     }
 
