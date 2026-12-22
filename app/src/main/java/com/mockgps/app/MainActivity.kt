@@ -4,7 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -17,6 +21,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.osmdroid.config.Configuration
@@ -52,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private val waypoints = mutableListOf<Waypoint>()
     private var calculatedRoute = mutableListOf<RoutePoint>()
     private val routeLine = Polyline()
+    private var carMarker: Marker? = null
 
     private var followRoads = true
     private var isSimulating = false
@@ -74,6 +80,7 @@ class MainActivity : AppCompatActivity() {
 
         requestPermissionsIfNeeded()
         setupMap()
+        observeCarPosition()
 
         menuBtn.setOnClickListener { showMainMenu() }
 
@@ -84,6 +91,66 @@ class MainActivity : AppCompatActivity() {
                 stopSimulation()
             }
         }
+    }
+
+    private fun observeCarPosition() {
+        uiScope.launch {
+            MockLocationService.carState.collectLatest { state ->
+                if (state == null) {
+                    carMarker?.let { mapView.overlays.remove(it) }
+                    carMarker = null
+                    mapView.invalidate()
+                    return@collectLatest
+                }
+
+                val pos = GeoPoint(state.lat, state.lon)
+                if (carMarker == null) {
+                    carMarker = Marker(mapView).apply {
+                        icon = createCarIcon()
+                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                        infoWindow = null
+                    }
+                    mapView.overlays.add(carMarker)
+                }
+                carMarker?.position = pos
+                mapView.invalidate()
+
+                when {
+                    state.finished -> {
+                        isSimulating = false
+                        startStopBtn.text = "Старт"
+                        statusText.text = "🏁 Маршрутът завърши (100%)"
+                    }
+                    state.isPaused -> {
+                        statusText.text = "⏸ Престой | ${state.progressPercent}% от маршрута"
+                    }
+                    else -> {
+                        statusText.text = "🚗 ${state.progressPercent}% | ${state.speedKmh.toInt()} km/h"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun createCarIcon(): BitmapDrawable {
+        val size = 44
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2962FF")
+            style = Paint.Style.FILL
+        }
+
+        val cx = size / 2f
+        val cy = size / 2f
+        canvas.drawCircle(cx, cy, size / 2f, borderPaint)
+        canvas.drawCircle(cx, cy, size / 2f - 6f, fillPaint)
+        return BitmapDrawable(resources, bitmap)
     }
 
     private fun setupMap() {
@@ -151,7 +218,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshMarkersAndRoute() {
-        mapView.overlays.removeAll { it is Marker }
+        mapView.overlays.removeAll { it is Marker && it != carMarker }
 
         waypoints.forEachIndexed { index, wp ->
             val marker = Marker(mapView).apply {
@@ -416,7 +483,7 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
         isSimulating = true
         startStopBtn.text = "Стоп"
-        statusText.text = "Активна симулация ($speedKmh km/h)"
+        statusText.text = "🚗 0% | ${speedKmh.toInt()} km/h"
     }
 
     private fun stopSimulation() {
