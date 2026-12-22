@@ -47,21 +47,30 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Скорост (km/h): "
+            android:text="km/h:"
             android:textColor="#000000" />
 
         <EditText
             android:id="@+id/speedInput"
-            android:layout_width="65dp"
+            android:layout_width="58dp"
             android:layout_height="wrap_content"
             android:inputType="numberDecimal"
             android:text="50" />
 
         <Button
+            android:id="@+id/pauseResumeBtn"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:text="Пауза"
+            android:visibility="gone" />
+
+        <Button
             android:id="@+id/startStopBtn"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:layout_weight="1"
             android:text="Старт" />
     </LinearLayout>
