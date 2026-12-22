@@ -18,6 +18,7 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class CarState(
     val lat: Double,
@@ -25,6 +26,7 @@ data class CarState(
     val bearing: Float,
     val speedKmh: Float,
     val isPaused: Boolean,
+    val isUserPaused: Boolean,
     val progressPercent: Int,
     val finished: Boolean = false
 )
@@ -34,6 +36,7 @@ class MockLocationService : Service() {
     companion object {
         const val ACTION_START = "ACTION_START"
         const val ACTION_STOP = "ACTION_STOP"
+        const val ACTION_TOGGLE_PAUSE = "ACTION_TOGGLE_PAUSE"
         private const val CHANNEL_ID = "mock_gps_channel"
         val carState = MutableStateFlow<CarState?>(null)
     }
@@ -41,6 +44,8 @@ class MockLocationService : Service() {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var simJob: Job? = null
     private lateinit var locationManager: LocationManager
+    private val userPaused = AtomicBoolean(false)
+    private val activeProviders = mutableListOf<String>()
 
     override fun onCreate() {
         super.onCreate()
@@ -55,8 +60,12 @@ class MockLocationService : Service() {
                 val lons = intent.getDoubleArrayExtra("lons") ?: return START_NOT_STICKY
                 val pauses = intent.getIntArrayExtra("pauses") ?: IntArray(lats.size)
                 val speedKmh = intent.getDoubleExtra("speedKmh", 50.0)
+                userPaused.set(false)
                 startForegroundService()
                 startMocking(lats, lons, pauses, speedKmh)
+            }
+            ACTION_TOGGLE_PAUSE -> {
+                userPaused.set(!userPaused.get())
             }
             ACTION_STOP -> {
                 stopMocking()
@@ -70,7 +79,7 @@ class MockLocationService : Service() {
     private fun startForegroundService() {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("MockGPS Route")
-            .setContentText("Симулацията на GPS маршрут е активна")
+            .setContentText("Симулацията на GPS локация е активна")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setOngoing(true)
             .build()
@@ -82,49 +91,80 @@ class MockLocationService : Service() {
         }
     }
 
-    private fun setupTestProvider(): Boolean {
-        val provider = LocationManager.GPS_PROVIDER
-        return try {
-            try {
-                locationManager.removeTestProvider(provider)
-            } catch (_: Exception) {}
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val props = ProviderProperties.Builder()
-                    .setHasAltitudeSupport(true)
-                    .setHasSpeedSupport(true)
-                    .setHasBearingSupport(true)
-                    .setPowerUsage(ProviderProperties.POWER_USAGE_LOW)
-                    .setAccuracy(ProviderProperties.ACCURACY_FINE)
-                    .build()
-                locationManager.addTestProvider(provider, props)
-            } else {
-                @Suppress("DEPRECATION")
-                locationManager.addTestProvider(
-                    provider, false, false, false, false,
-                    true, true, true, Criteria.POWER_LOW, Criteria.ACCURACY_FINE
-                )
-            }
-            locationManager.setTestProviderEnabled(provider, true)
-            true
-        } catch (e: SecurityException) {
-            showToast("Избери MockGPS Route в Опции за програмисти -> Фиктивно местоположение!")
-            false
-        } catch (e: Exception) {
-            showToast("Грешка: ${e.message}")
-            false
+    private fun setupTestProviders(): Boolean {
+        activeProviders.clear()
+        val providersToTry = mutableListOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            providersToTry.add(LocationManager.FUSED_PROVIDER)
         }
+
+        var securityFailed = false
+        for (provider in providersToTry) {
+            try {
+                try {
+                    locationManager.removeTestProvider(provider)
+                } catch (_: Exception) {}
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val props = ProviderProperties.Builder()
+                        .setHasAltitudeSupport(true)
+                        .setHasSpeedSupport(true)
+                        .setHasBearingSupport(true)
+                        .setPowerUsage(ProviderProperties.POWER_USAGE_LOW)
+                        .setAccuracy(ProviderProperties.ACCURACY_FINE)
+                        .build()
+                    locationManager.addTestProvider(provider, props)
+                } else {
+                    @Suppress("DEPRECATION")
+                    locationManager.addTestProvider(
+                        provider, false, false, false, false,
+                        true, true, true, Criteria.POWER_LOW, Criteria.ACCURACY_FINE
+                    )
+                }
+                locationManager.setTestProviderEnabled(provider, true)
+                activeProviders.add(provider)
+            } catch (e: SecurityException) {
+                securityFailed = true
+            } catch (_: Exception) {
+            }
+        }
+
+        if (activeProviders.isEmpty()) {
+            if (securityFailed) {
+                showToast("Избери MockGPS Route в Опции за програмисти -> Фиктивно местоположение!")
+            } else {
+                showToast("Неуспешно стартиране на mock локация")
+            }
+            return false
+        }
+        return true
     }
 
     private fun startMocking(lats: DoubleArray, lons: DoubleArray, pauses: IntArray, speedKmh: Double) {
         simJob?.cancel()
-        if (!setupTestProvider()) {
+        if (lats.isEmpty() || !setupTestProviders()) {
             stopSelf()
             return
         }
 
-        val speedMs = (speedKmh / 3.6).coerceAtLeast(0.5)
         val intervalMs = 500L
+
+        // Режим за само 1 точка (статична локация)
+        if (lats.size == 1) {
+            simJob = scope.launch {
+                while (isActive) {
+                    pushLocation(lats[0], lons[0], 0f, 0f)
+                    carState.value = CarState(lats[0], lons[0], 0f, 0f, false, false, 100, true)
+                    delay(intervalMs)
+                }
+            }
+            return
+        }
+
+        val speedMs = (speedKmh / 3.6).coerceAtLeast(0.5)
         val stepDist = speedMs * (intervalMs / 1000.0)
 
         var totalDist = 0.0
@@ -163,8 +203,16 @@ class MockLocationService : Service() {
                 val curLon = lons[idx] + (lons[idx + 1] - lons[idx]) * fraction
                 val pct = calcPercent(traveledDist, totalDist)
 
+                // Ако потребителят е натиснал Пауза — задържаме на текущата позиция
+                if (userPaused.get()) {
+                    pushLocation(curLat, curLon, 0f, bearing)
+                    carState.value = CarState(curLat, curLon, bearing, 0f, true, true, pct, false)
+                    delay(intervalMs)
+                    continue
+                }
+
                 pushLocation(curLat, curLon, speedMs.toFloat(), bearing)
-                carState.value = CarState(curLat, curLon, bearing, speedKmh.toFloat(), false, pct, false)
+                carState.value = CarState(curLat, curLon, bearing, speedKmh.toFloat(), false, false, pct, false)
                 delay(intervalMs)
 
                 var remaining = stepDist
@@ -192,9 +240,11 @@ class MockLocationService : Service() {
                 }
             }
 
-            if (isActive && lats.isNotEmpty()) {
+            // След достигане на последната точка — остава там и продължава да излъчва
+            while (isActive) {
                 pushLocation(lats.last(), lons.last(), 0f, 0f)
-                carState.value = CarState(lats.last(), lons.last(), 0f, 0f, false, 100, true)
+                carState.value = CarState(lats.last(), lons.last(), 0f, 0f, false, false, 100, true)
+                delay(intervalMs)
             }
         }
     }
@@ -206,11 +256,13 @@ class MockLocationService : Service() {
 
     private suspend fun holdAtPoint(lat: Double, lon: Double, seconds: Int, intervalMs: Long, pct: Int) {
         val ticks = ((seconds * 1000L) / intervalMs).toInt().coerceAtLeast(1)
-        for (t in 0 until ticks) {
-            if (!currentCoroutineContext().isActive) return
+        var t = 0
+        while (t < ticks && currentCoroutineContext().isActive) {
             pushLocation(lat, lon, 0f, 0f)
-            carState.value = CarState(lat, lon, 0f, 0f, true, pct, false)
+            val isManual = userPaused.get()
+            carState.value = CarState(lat, lon, 0f, 0f, true, isManual, pct, false)
             delay(intervalMs)
+            if (!isManual) t++
         }
     }
 
@@ -222,27 +274,38 @@ class MockLocationService : Service() {
     }
 
     private fun pushLocation(lat: Double, lon: Double, speed: Float, bearing: Float) {
-        val loc = Location(LocationManager.GPS_PROVIDER).apply {
-            latitude = lat
-            longitude = lon
-            altitude = 550.0
-            accuracy = 3.0f
-            this.speed = speed
-            this.bearing = bearing
-            time = System.currentTimeMillis()
-            elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtimeNanos()
+        for (provider in activeProviders) {
+            val loc = Location(provider).apply {
+                latitude = lat
+                longitude = lon
+                altitude = 550.0
+                accuracy = 3.0f
+                verticalAccuracyMeters = 3.0f
+                speedAccuracyMetersPerSecond = 0.5f
+                bearingAccuracyDegrees = 5.0f
+                this.speed = speed
+                this.bearing = bearing
+                time = now
+                elapsedRealtimeNanos = elapsed
+            }
+            try {
+                locationManager.setTestProviderLocation(provider, loc)
+            } catch (_: Exception) {}
         }
-        try {
-            locationManager.setTestProviderLocation(LocationManager.GPS_PROVIDER, loc)
-        } catch (_: Exception) {}
     }
 
     private fun stopMocking() {
         simJob?.cancel()
+        userPaused.set(false)
         carState.value = null
-        try {
-            locationManager.removeTestProvider(LocationManager.GPS_PROVIDER)
-        } catch (_: Exception) {}
+        for (provider in activeProviders) {
+            try {
+                locationManager.removeTestProvider(provider)
+            } catch (_: Exception) {}
+        }
+        activeProviders.clear()
     }
 
     private fun showToast(msg: String) {
