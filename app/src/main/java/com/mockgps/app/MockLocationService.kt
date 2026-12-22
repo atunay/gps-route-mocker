@@ -41,9 +41,10 @@ class MockLocationService : Service() {
             ACTION_START -> {
                 val lats = intent.getDoubleArrayExtra("lats") ?: return START_NOT_STICKY
                 val lons = intent.getDoubleArrayExtra("lons") ?: return START_NOT_STICKY
-                val speedKmh = intent.getDoubleExtra("speedKmh", 30.0)
+                val pauses = intent.getIntArrayExtra("pauses") ?: IntArray(lats.size)
+                val speedKmh = intent.getDoubleExtra("speedKmh", 50.0)
                 startForegroundService()
-                startMocking(lats, lons, speedKmh)
+                startMocking(lats, lons, pauses, speedKmh)
             }
             ACTION_STOP -> {
                 stopMocking()
@@ -95,15 +96,15 @@ class MockLocationService : Service() {
             locationManager.setTestProviderEnabled(provider, true)
             true
         } catch (e: SecurityException) {
-            HandlerToast("Избери MockGPS Route в Опции за програмисти -> Фиктивно местоположение!")
+            showToast("Избери MockGPS Route в Опции за програмисти -> Фиктивно местоположение!")
             false
         } catch (e: Exception) {
-            HandlerToast("Грешка: ${e.message}")
+            showToast("Грешка: ${e.message}")
             false
         }
     }
 
-    private fun startMocking(lats: DoubleArray, lons: DoubleArray, speedKmh: Double) {
+    private fun startMocking(lats: DoubleArray, lons: DoubleArray, pauses: IntArray, speedKmh: Double) {
         simJob?.cancel()
         if (!setupTestProvider()) {
             stopSelf()
@@ -112,33 +113,79 @@ class MockLocationService : Service() {
 
         val speedMs = (speedKmh / 3.6).coerceAtLeast(0.5)
         val intervalMs = 500L
+        val stepDist = speedMs * (intervalMs / 1000.0)
 
         simJob = scope.launch {
-            for (i in 0 until lats.size - 1) {
-                val startLoc = Location(LocationManager.GPS_PROVIDER).apply {
-                    latitude = lats[i]
-                    longitude = lons[i]
+            if (pauses[0] > 0) {
+                holdAtPoint(lats[0], lons[0], pauses[0], intervalMs)
+            }
+
+            var idx = 0
+            var distAlongSeg = 0.0
+
+            while (idx < lats.size - 1 && isActive) {
+                val p1 = makeGeoLoc(lats[idx], lons[idx])
+                val p2 = makeGeoLoc(lats[idx + 1], lons[idx + 1])
+                val segDist = p1.distanceTo(p2).toDouble()
+                val bearing = p1.bearingTo(p2)
+
+                if (segDist < 0.1) {
+                    idx++
+                    distAlongSeg = 0.0
+                    if (pauses[idx] > 0) {
+                        holdAtPoint(lats[idx], lons[idx], pauses[idx], intervalMs)
+                    }
+                    continue
                 }
-                val endLoc = Location(LocationManager.GPS_PROVIDER).apply {
-                    latitude = lats[i + 1]
-                    longitude = lons[i + 1]
-                }
 
-                val distance = startLoc.distanceTo(endLoc)
-                val bearing = startLoc.bearingTo(endLoc)
-                val durationSec = distance / speedMs
-                val steps = ((durationSec * 1000) / intervalMs).toInt().coerceAtLeast(1)
+                val fraction = (distAlongSeg / segDist).coerceIn(0.0, 1.0)
+                val curLat = lats[idx] + (lats[idx + 1] - lats[idx]) * fraction
+                val curLon = lons[idx] + (lons[idx + 1] - lons[idx]) * fraction
 
-                for (step in 0..steps) {
-                    if (!isActive) return@launch
-                    val fraction = step.toDouble() / steps
-                    val curLat = lats[i] + (lats[i + 1] - lats[i]) * fraction
-                    val curLon = lons[i] + (lons[i + 1] - lons[i]) * fraction
+                pushLocation(curLat, curLon, speedMs.toFloat(), bearing)
+                delay(intervalMs)
 
-                    pushLocation(curLat, curLon, speedMs.toFloat(), bearing)
-                    delay(intervalMs)
+                var remaining = stepDist
+                while (remaining > 0.0 && idx < lats.size - 1 && isActive) {
+                    val curP1 = makeGeoLoc(lats[idx], lons[idx])
+                    val curP2 = makeGeoLoc(lats[idx + 1], lons[idx + 1])
+                    val curSegDist = curP1.distanceTo(curP2).toDouble()
+                    val distLeft = curSegDist - distAlongSeg
+
+                    if (remaining < distLeft) {
+                        distAlongSeg += remaining
+                        remaining = 0.0
+                    } else {
+                        remaining -= distLeft
+                        idx++
+                        distAlongSeg = 0.0
+                        if (pauses[idx] > 0) {
+                            holdAtPoint(lats[idx], lons[idx], pauses[idx], intervalMs)
+                            remaining = 0.0
+                        }
+                    }
                 }
             }
+
+            if (isActive && lats.isNotEmpty()) {
+                pushLocation(lats.last(), lons.last(), 0f, 0f)
+            }
+        }
+    }
+
+    private suspend fun holdAtPoint(lat: Double, lon: Double, seconds: Int, intervalMs: Long) {
+        val ticks = ((seconds * 1000L) / intervalMs).toInt().coerceAtLeast(1)
+        for (t in 0 until ticks) {
+            if (!currentCoroutineContext().isActive) return
+            pushLocation(lat, lon, 0f, 0f)
+            delay(intervalMs)
+        }
+    }
+
+    private fun makeGeoLoc(lat: Double, lon: Double): Location {
+        return Location(LocationManager.GPS_PROVIDER).apply {
+            latitude = lat
+            longitude = lon
         }
     }
 
@@ -165,7 +212,7 @@ class MockLocationService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun HandlerToast(msg: String) {
+    private fun showToast(msg: String) {
         CoroutineScope(Dispatchers.Main).launch {
             Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
         }
