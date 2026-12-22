@@ -4,15 +4,31 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
-    <TextView
-        android:id="@+id/statusText"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#222222"
-        android:padding="10dp"
-        android:text="Докосни картата, за да добавиш точки от маршрута"
-        android:textColor="#FFFFFF"
-        android:textSize="14sp" />
+        android:background="#1E1E1E"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="6dp">
+
+        <Button
+            android:id="@+id/menuBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:text="☰ Меню"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:text="Пътища: ВКЛ | Докосни картата за точки"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp" />
+    </LinearLayout>
 
     <org.osmdroid.views.MapView
         android:id="@+id/mapView"
@@ -36,10 +52,10 @@
 
         <EditText
             android:id="@+id/speedInput"
-            android:layout_width="70dp"
+            android:layout_width="65dp"
             android:layout_height="wrap_content"
             android:inputType="numberDecimal"
-            android:text="30" />
+            android:text="50" />
 
         <Button
             android:id="@+id/startStopBtn"
@@ -48,12 +64,5 @@
             android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:text="Старт" />
-
-        <Button
-            android:id="@+id/clearBtn"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:text="Изчисти" />
     </LinearLayout>
 </LinearLayout>
